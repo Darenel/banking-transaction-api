@@ -1,0 +1,6 @@
+create table accounts(id uuid primary key,owner text not null,currency char(3) not null,balance numeric(16,2) not null check(balance>=0));
+create table transfer_requests(key varchar(128) primary key,from_id uuid not null,to_id uuid not null,amount numeric(16,2) not null check(amount>0));
+create table transfers(id uuid primary key,request_key varchar(128) unique not null references transfer_requests(key),from_id uuid not null references accounts(id),to_id uuid not null references accounts(id),amount numeric(16,2) not null check(amount>0),currency char(3) not null,created_at timestamptz not null default now(),check(from_id<>to_id));
+create table ledger_entries(id uuid primary key,transfer_id uuid not null references transfers(id),account_id uuid not null references accounts(id),direction text not null check(direction in ('DEBIT','CREDIT')),amount numeric(16,2) not null check(amount>0),created_at timestamptz not null default now(),unique(transfer_id,direction));
+create index ledger_account_created on ledger_entries(account_id,created_at desc);
+insert into accounts values ('10000000-0000-0000-0000-000000000001','Ana Demo','PEN',1500),('10000000-0000-0000-0000-000000000002','Luis Demo','PEN',800),('10000000-0000-0000-0000-000000000003','Camila Demo','USD',500);

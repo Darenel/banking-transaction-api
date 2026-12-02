@@ -1,0 +1,20 @@
+server:
+  port: 8080
+spring:
+  application:
+    name: banking-api
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/banking_api}
+    username: ${DATABASE_USER:demo}
+    password: ${DATABASE_PASSWORD:demo-local-only}
+  flyway:
+    enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+springdoc:
+  swagger-ui:
+    path: /docs

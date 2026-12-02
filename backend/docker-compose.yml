@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: banking_api
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo-local-only
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U demo -d banking_api"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes: [bank-data:/var/lib/postgresql/data]
+  api:
+    build: .
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/banking_api
+    ports: ["127.0.0.1:8090:8080"]
+    depends_on:
+      postgres: {condition: service_healthy}
+volumes:
+  bank-data:
