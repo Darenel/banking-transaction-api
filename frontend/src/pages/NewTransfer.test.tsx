@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { NewTransferPage } from './NewTransfer';
-import { saveUncertain } from '../lib/intent';
+import { loadUncertain, saveUncertain } from '../lib/intent';
 import { ACCOUNTS_JSON, ANA, LUIS, mockFetch, renderRoute } from '../test/utils';
 
 const TRANSFER = {
@@ -18,14 +18,14 @@ type Reply = { status: number; body?: unknown; text?: string } | Error;
 
 function setup(postReplies: Reply[], accountsReply: Reply = { status: 200, text: ACCOUNTS_JSON }) {
   const replies = [...postReplies];
-  const { calls } = mockFetch((call) => {
+  const { calls, fn } = mockFetch((call) => {
     if (call.method === 'GET' && call.url.startsWith('/api/v1/accounts')) return accountsReply;
     if (call.method === 'GET' && call.url.startsWith('/api/v1/transfers')) return { status: 200, body: [] };
     if (call.method === 'POST' && call.url === '/api/v1/transfers') return replies.shift();
     return undefined;
   });
-  renderRoute(<NewTransferPage />, { path: '/transfers/new', url: '/transfers/new' });
-  return { posts: () => calls.filter((c) => c.method === 'POST') };
+  const { unmount } = renderRoute(<NewTransferPage />, { path: '/transfers/new', url: '/transfers/new' });
+  return { posts: () => calls.filter((c) => c.method === 'POST'), unmount, fetch: fn };
 }
 
 async function fillAndConfirm(user: ReturnType<typeof userEvent.setup>, amount = '150.75') {
@@ -81,7 +81,8 @@ describe('New transfer', () => {
     const { posts } = setup([new TypeError('Failed to fetch'), { status: 200, body: TRANSFER }]);
     await fillAndConfirm(user);
 
-    expect(await screen.findByRole('heading', { name: 'Outcome unknown' })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Outcome unknown' })).toHaveFocus();
+    expect(screen.getByText(/We didn’t receive confirmation/)).toBeInTheDocument();
     expect(screen.getByLabelText(/^Amount/)).toBeDisabled();
     expect(screen.getByLabelText('Source account')).toBeDisabled();
     expect(sessionStorage.length).toBe(1);
@@ -115,6 +116,7 @@ describe('New transfer', () => {
 
     await user.click(screen.getByRole('button', { name: 'Discard and edit' }));
     const dialog = screen.getByRole('dialog', { name: /Discard the pending transfer/ });
+    expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus();
     await user.click(within(dialog).getByRole('button', { name: 'Discard' }));
 
     const input = screen.getByLabelText(/^Amount/);
@@ -127,6 +129,49 @@ describe('New transfer', () => {
     const [first, second] = posts();
     expect(second!.headers['Idempotency-Key']).not.toBe(first!.headers['Idempotency-Key']);
     expect(second!.rawBody).toContain('"amount":20.00');
+  });
+
+  it('restores the submitted details before the first response and keeps them after a late success', async () => {
+    const user = userEvent.setup();
+    const first = setup([]);
+    await screen.findByLabelText('Source account');
+    let finish!: (value: Response) => void;
+    first.fetch.mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve; }));
+    await fillAndConfirm(user);
+
+    const dialog = screen.getByRole('dialog');
+    expect(dialog).toHaveFocus();
+    await user.tab();
+    await user.tab({ shift: true });
+    expect(dialog).toHaveFocus();
+    const pending = loadUncertain()!;
+    expect(pending.body.amount).toBe('150.75');
+    first.unmount();
+    const second = setup([{ status: 200, body: TRANSFER }], new TypeError('offline'));
+    expect(await screen.findByRole('heading', { name: 'Outcome unknown' })).toHaveFocus();
+    const alert = within(screen.getByRole('alert'));
+    expect(alert.getByText(/Ana Demo/)).toBeVisible();
+    expect(alert.getByText(/Luis Demo/)).toBeVisible();
+    expect(alert.getByText(/PEN\s+150\.75/)).toBeVisible();
+    await act(async () => { finish(new Response(JSON.stringify(TRANSFER))); });
+    expect(loadUncertain()?.key).toBe(pending.key);
+    await user.click(screen.getByRole('button', { name: 'Retry with the same key' }));
+    await screen.findByRole('heading', { name: 'Transfer recorded' });
+    expect(second.posts()[0]!.headers['Idempotency-Key']).toBe(pending.key);
+    expect(loadUncertain()).toBeNull();
+  });
+
+  it('keeps the confirmation open without sending if session storage is unavailable', async () => {
+    const user = userEvent.setup();
+    const { posts } = setup([]);
+    const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('unavailable'); });
+    try {
+      await fillAndConfirm(user);
+      expect(await screen.findByText(/Nothing was sent/)).toBeVisible();
+      expect(posts()).toHaveLength(0);
+    } finally {
+      write.mockRestore();
+    }
   });
 
   it.each([
