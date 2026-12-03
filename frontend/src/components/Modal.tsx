@@ -32,7 +32,11 @@ export function Modal({ title, onClose, dismissable = true, children }: ModalPro
       }
       if (event.key === 'Tab' && panel) {
         const items = Array.from(panel.querySelectorAll<HTMLElement>(FOCUSABLE));
-        if (items.length === 0) return;
+        if (items.length === 0) {
+          event.preventDefault();
+          panel.focus();
+          return;
+        }
         const firstItem = items[0]!;
         const lastItem = items[items.length - 1]!;
         if (event.shiftKey && document.activeElement === firstItem) {
@@ -51,6 +55,10 @@ export function Modal({ title, onClose, dismissable = true, children }: ModalPro
       previous?.focus();
     };
   }, []);
+
+  useEffect(() => {
+    if (!dismissable) panelRef.current?.focus();
+  }, [dismissable]);
 
   return (
     <div

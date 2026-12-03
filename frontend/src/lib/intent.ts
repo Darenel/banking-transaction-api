@@ -5,6 +5,7 @@ export interface TransferIntent {
   key: string;
   body: TransferRequest;
   firstSentAt: number;
+  summary?: { from: string; to: string; currency: string };
 }
 
 export function sameBody(a: TransferRequest, b: TransferRequest): boolean {
@@ -25,10 +26,12 @@ export function resolveIntent(
 // Keep uncertain submissions across reloads in this tab.
 const STORAGE_KEY = 'banking-sim.uncertain-transfer';
 
-export function saveUncertain(intent: TransferIntent): void {
+export function saveUncertain(intent: TransferIntent): boolean {
   try {
     sessionStorage.setItem(STORAGE_KEY, JSON.stringify(intent));
+    return true;
   } catch {
+    return false;
   }
 }
 
@@ -47,7 +50,10 @@ export function loadUncertain(): TransferIntent | null {
       typeof body.amount === 'string' &&
       /^\d{1,14}\.\d{2}$/.test(body.amount)
     ) {
-      return { key: value.key, firstSentAt: value.firstSentAt, body: { ...body } };
+      const summary = value.summary;
+      const validSummary = summary && typeof summary.from === 'string'
+        && typeof summary.to === 'string' && typeof summary.currency === 'string';
+      return { key: value.key, firstSentAt: value.firstSentAt, body: { ...body }, summary: validSummary ? summary : undefined };
     }
   } catch {
   }

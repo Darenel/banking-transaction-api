@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/client';
@@ -55,36 +55,18 @@ export function NewTransferPage() {
   const [errors, setErrors] = useState<Errors>({});
   const [reviewing, setReviewing] = useState<TransferRequest | null>(null);
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [storageError, setStorageError] = useState(false);
+  const outcomeHeading = useRef<HTMLHeadingElement>(null);
   const [checkHistory, setCheckHistory] = useState(false);
   const [result, setResult] = useState<Transfer | null>(null);
-  const [uncertainReason, setUncertainReason] = useState<string>(
-    restored ? 'Restored a transfer whose outcome is still unknown.' : '',
-  );
-
   const mutation = useMutation({
     mutationFn: (current: TransferIntent) => api.createTransfer(current.body, current.key),
-    onSuccess: (transfer) => {
-      clearUncertain();
-      setIntent(null);
-      setReviewing(null);
-      setResult(transfer);
-      setPhase('done');
-      void invalidateAfterTransfer(queryClient);
-    },
-    onError: (error, current) => {
-      setReviewing(null);
-      if (error instanceof ApiError && error.isUncertain) {
-        saveUncertain(current);
-        setUncertainReason(describeError(error));
-        setPhase('uncertain');
-        return;
-      }
-      clearUncertain();
-      setPhase('editing');
-      if (error instanceof ApiError && error.code === 'IDEMPOTENCY_CONFLICT') setIntent(null);
-      if (error instanceof ApiError && error.code === 'ACCOUNT_NOT_FOUND') void accounts.refetch();
-    },
+    onSuccess: () => { void invalidateAfterTransfer(queryClient); },
   });
+
+  useEffect(() => {
+    if (!mutation.isPending) outcomeHeading.current?.focus();
+  }, [phase, mutation.isPending]);
 
   const history = useQuery({
     queryKey: queryKeys.transfersPage({ limit: 100, offset: 0 }),
@@ -106,6 +88,11 @@ export function NewTransferPage() {
   const sorted = [...accountMap.values()].sort((a, b) => compareCurrency(a.currency, b.currency) || a.owner.localeCompare(b.owner));
   const currencies = [...new Set(sorted.map((a) => a.currency))];
   const fromAccount = accountMap.get(fields.from);
+  const toAccount = accountMap.get(fields.to);
+  const summary = phase === 'editing' ? undefined : intent?.summary;
+  const fromLabel = summary?.from ?? (fromAccount ? accountLabel(fromAccount, fields.from) : fields.from);
+  const toLabel = summary?.to ?? (toAccount ? accountLabel(toAccount, fields.to) : fields.to);
+  const currency = summary?.currency ?? fromAccount?.currency;
   const destinations = sorted.filter((a) => fromAccount && a.currency === fromAccount.currency && a.id !== fromAccount.id);
   const parsedAmount = parseAmountInput(fields.amount);
   const exceedsBalance = Boolean(fromAccount && parsedAmount.ok && parsedAmount.cents > toCents(fromAccount.balance));
@@ -130,19 +117,56 @@ export function NewTransferPage() {
     if (locked) return;
     const validation = validateTransfer(fields, accountMap);
     setErrors(validation.errors);
-    if (validation.body) setReviewing(validation.body);
+    if (validation.body) {
+      setStorageError(false);
+      setReviewing(validation.body);
+    }
+  }
+
+  function send(current: TransferIntent) {
+    // If this screen unmounts, keep the saved intent until the user sees a definitive result.
+    mutation.mutate(current, {
+      onSuccess: (transfer) => {
+        clearUncertain();
+        setReviewing(null);
+        setResult(transfer);
+        setPhase('done');
+      },
+      onError: (error) => {
+        setReviewing(null);
+        if (error instanceof ApiError && error.isUncertain) {
+          setPhase('uncertain');
+          return;
+        }
+        clearUncertain();
+        setPhase('editing');
+        if (error instanceof ApiError && error.code === 'IDEMPOTENCY_CONFLICT') setIntent(null);
+        if (error instanceof ApiError && error.code === 'ACCOUNT_NOT_FOUND') void accounts.refetch();
+      },
+    });
   }
 
   function onConfirm() {
-    if (!reviewing || mutation.isPending) return;
-    const next = resolveIntent(intent, reviewing);
+    if (!reviewing || mutation.isPending || !fromAccount || !toAccount) return;
+    const next = {
+      ...resolveIntent(intent, reviewing),
+      summary: {
+        from: accountLabel(fromAccount, fields.from),
+        to: accountLabel(toAccount, fields.to),
+        currency: fromAccount.currency,
+      },
+    };
+    if (!saveUncertain(next)) {
+      setStorageError(true);
+      return;
+    }
     setIntent(next);
-    mutation.mutate(next);
+    send(next);
   }
 
   function retrySame() {
     if (!intent || mutation.isPending) return;
-    mutation.mutate(intent);
+    send(intent);
   }
 
   function discardIntent() {
@@ -155,6 +179,7 @@ export function NewTransferPage() {
   }
 
   function startAnother() {
+    setIntent(null);
     setResult(null);
     setFields((prev) => ({ from: prev.from, to: '', amount: '' }));
     mutation.reset();
@@ -172,11 +197,11 @@ export function NewTransferPage() {
 
       {phase === 'done' && result && (
         <div className="result-card" role="status" aria-live="polite">
-          <h2>Transfer recorded</h2>
+          <h2 ref={outcomeHeading} tabIndex={-1}>Transfer recorded</h2>
           <p>
-            <Money value={result.amount} currency={result.currency} /> de{' '}
-            <strong>{accountLabel(accountMap.get(result.fromAccountId), result.fromAccountId)}</strong> a{' '}
-            <strong>{accountLabel(accountMap.get(result.toAccountId), result.toAccountId)}</strong>.
+            <Money value={result.amount} currency={result.currency} /> from{' '}
+            <strong>{fromLabel}</strong> to{' '}
+            <strong>{toLabel}</strong>.
           </p>
           <p className="muted small">
             ID <code>{result.id}</code> · {formatDateTime(result.createdAt)}. Balances are refreshed from the API.
@@ -191,18 +216,18 @@ export function NewTransferPage() {
 
       {phase === 'uncertain' && intent && (
         <div className="uncertain-card" role="alert">
-          <h2>Outcome unknown</h2>
+          <h2 ref={outcomeHeading} tabIndex={-1}>Outcome unknown</h2>
           <p>
-            {uncertainReason}{' '}
+            {restored?.key === intent.key ? 'Restored a transfer awaiting confirmation.' : 'We didn’t receive confirmation.'}{' '}
             The API may have recorded this transfer. <strong>You can retry safely</strong>: the same key and request body return the original transfer if it already exists.
           </p>
           <dl className="frozen">
-            <div><dt>From</dt><dd>{fromAccount ? accountLabel(fromAccount, fields.from) : fields.from}</dd></div>
-            <div><dt>To</dt><dd>{accountMap.has(fields.to) ? accountLabel(accountMap.get(fields.to), fields.to) : fields.to}</dd></div>
+            <div><dt>From</dt><dd>{fromLabel}</dd></div>
+            <div><dt>To</dt><dd>{toLabel}</dd></div>
             <div>
               <dt>Amount</dt>
               <dd>
-                {fromAccount ? <Money value={intent.body.amount} currency={fromAccount.currency} /> : intent.body.amount}
+                {currency ? <Money value={intent.body.amount} currency={currency} /> : `${intent.body.amount} (currency unavailable)`}
               </dd>
             </div>
             <div><dt>Key</dt><dd><code>{intent.key}</code></dd></div>
@@ -238,7 +263,7 @@ export function NewTransferPage() {
           <Field label="Source account" id="t-from" error={errors.from}>
             <select id="t-from" value={fields.from} onChange={(e) => update('from', e.target.value)} disabled={locked}>
               <option value="">Select…</option>
-              {phase === 'uncertain' && !fromAccount && <option value={fields.from}>{fields.from}</option>}
+              {phase === 'uncertain' && !fromAccount && <option value={fields.from}>{fromLabel}</option>}
               {currencies.map((currency) => (
                 <optgroup key={currency} label={currency}>
                   {sorted.filter((a) => a.currency === currency).map((a) => (
@@ -260,11 +285,11 @@ export function NewTransferPage() {
             label="Destination account"
             id="t-to"
             error={errors.to}
-            hint={fromAccount ? `Other accounts in ${fromAccount.currency}only.` : 'Choose the source account first.'}
+            hint={currency ? `Other accounts in ${currency} only.` : 'Choose the source account first.'}
           >
             <select id="t-to" value={fields.to} onChange={(e) => update('to', e.target.value)} disabled={locked || !fromAccount}>
               <option value="">Select…</option>
-              {phase === 'uncertain' && !destinations.some((a) => a.id === fields.to) && <option value={fields.to}>{fields.to}</option>}
+              {phase === 'uncertain' && !destinations.some((a) => a.id === fields.to) && <option value={fields.to}>{toLabel}</option>}
               {destinations.map((a) => (
                 <option key={a.id} value={a.id}>
                   {a.owner} · {a.currency} · {a.id.slice(0, 8)}
@@ -276,7 +301,7 @@ export function NewTransferPage() {
             <InlineAlert tone="info">No other account uses {fromAccount.currency} for incoming transfers.</InlineAlert>
           )}
 
-          <Field label={`Amount${fromAccount ? ` (${fromAccount.currency})` : ''}`} id="t-amount" error={errors.amount} hint="Positive amount, up to two decimal places (e.g. 150.75).">
+          <Field label={`Amount${currency ? ` (${currency})` : ''}`} id="t-amount" error={errors.amount} hint="Positive amount, up to two decimal places (e.g. 150.75).">
             <input
               id="t-amount"
               inputMode="decimal"
@@ -310,6 +335,7 @@ export function NewTransferPage() {
           title="Confirm transfer"
           confirmLabel="Confirm transfer"
           busy={mutation.isPending}
+          error={storageError && <InlineAlert tone="error">Enable session storage so this transfer can be recovered, then confirm again. Nothing was sent.</InlineAlert>}
           onCancel={() => setReviewing(null)}
           onConfirm={onConfirm}
         >
@@ -321,7 +347,7 @@ export function NewTransferPage() {
               <dd><strong><Money value={reviewing.amount} currency={accountMap.get(reviewing.fromAccountId)?.currency ?? 'PEN'} /></strong></dd>
             </div>
           </dl>
-          <p className="muted small">This transfer is recorded in the local demo database. No real funds are moved.</p>
+          <p className="muted small">Confirm to submit this transfer to the local demo. No real funds are moved.</p>
         </ConfirmDialog>
       )}
 
@@ -329,6 +355,7 @@ export function NewTransferPage() {
         <ConfirmDialog
           title="Discard the pending transfer?"
           confirmLabel="Discard"
+          initialFocus="cancel"
           onCancel={() => setConfirmDiscard(false)}
           onConfirm={discardIntent}
         >
