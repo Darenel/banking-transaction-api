@@ -6,6 +6,20 @@ A local banking simulator built with Spring Boot, PostgreSQL and React.
 
 Transfers between accounts in the same currency create a debit and a credit. Retrying a transfer uses the original idempotency key, even after a page reload.
 
+## When a transfer is retried
+
+A timeout can leave the sender unsure whether a transfer went through. The client keeps the original key across reloads. The [integration test](backend/src/test/java/dev/darenel/banking/BankingIntegrationTest.java) sends two requests with the same key concurrently and checks that only one transfer is recorded.
+
+~~~mermaid
+flowchart LR
+    UI[React transfer form] -->|Transfer key| API[Spring Boot]
+    API -->|Debit and credit| DB[(PostgreSQL)]
+~~~
+
+**Local verification · 14 Dec 2026** — 22 frontend tests across three files. Inspect the [client utilities](frontend/src/lib/lib.test.ts). From `frontend/`, run `npm ci` and `npm test`. The Java integration suite runs separately with `mvn -B verify` in `backend/` and requires Docker.
+
+[View the case study](https://darenel.dev/work/banking-transaction-api)
+
 ## Run locally
 
 ```bash
